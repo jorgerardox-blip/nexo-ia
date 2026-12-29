@@ -12,30 +12,16 @@ services:
       - key: DATA_FILE
         value: /tmp/nexo-ia-state.json
       - key: ALLOW_UI_KEYS
-        value: "false"
+        value: "true"
       - key: APP_ACCESS_KEY
         generateValue: true
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: OPENROUTER_API_KEY
-        sync: false
-      - key: GROQ_API_KEY
-        sync: false
-      - key: SAMBANOVA_API_KEY
-        sync: false
-      - key: NVIDIA_API_KEY
-        sync: false
-      - key: CLOUDFLARE_API_TOKEN
-        sync: false
-      - key: CLOUDFLARE_ACCOUNT_ID
-        sync: false
-      - key: COHERE_API_KEY
-        sync: false
-      - key: MISTRAL_API_KEY
-        sync: false
-      - key: DEEPSEEK_API_KEY
-        sync: false
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: ANTHROPIC_API_KEY
-        sync: false
+      # Podés agregar tus claves gratis después en Render -> Environment
+      # (para que se mantengan siempre tras reinicios):
+      #   GEMINI_API_KEY
+      #   OPENROUTER_API_KEY
+      #   GROQ_API_KEY
+      #   SAMBANOVA_API_KEY
+      #   NVIDIA_API_KEY
+      #   CLOUDFLARE_API_TOKEN
+      #   CLOUDFLARE_ACCOUNT_ID
+      #   COHERE_API_KEY
