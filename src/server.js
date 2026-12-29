@@ -195,31 +195,97 @@ export function createAppServer({
 
         const requestedModel = typeof body.model === 'string' ? body.model : 'auto';
         const preferredProviderId = requestedModel.includes('/') ? requestedModel.split('/')[0] : 'auto';
+        const wantsStream = Boolean(body.stream);
+        const hasCallerSystem = messages.some((m) => m?.role === 'system' || m?.role === 'developer');
 
         try {
           const result = await routeChatCompletion({
             store,
             messages,
-            systemPrompt: undefined,
+            systemPrompt: hasCallerSystem ? '' : undefined,
             temperature: typeof body.temperature === 'number' ? body.temperature : undefined,
-            maxTokens: typeof body.max_tokens === 'number' ? body.max_tokens : undefined,
+            maxTokens: typeof body.max_tokens === 'number' ? body.max_tokens : (typeof body.max_completion_tokens === 'number' ? body.max_completion_tokens : undefined),
+            tools: Array.isArray(body.tools) ? body.tools : undefined,
+            toolChoice: body.tool_choice,
             preferredProviderId,
             fetchImpl
           });
+
+          const completionId = `chatcmpl_${crypto.randomBytes(6).toString('hex')}`;
+          const created = Math.floor(Date.now() / 1000);
+          const modelLabel = `${result.providerId}/${result.model}`;
+          const finishReason = result.toolCalls ? 'tool_calls' : (result.finishReason || 'stop');
+          const baseHeaders = {
+            'X-Nexo-Provider': result.providerId,
+            'X-Nexo-Model': result.model,
+            'X-Nexo-Failover': String(result.hadFailover)
+          };
+
+          if (wantsStream) {
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+              ...baseHeaders
+            });
+            const writeChunk = (delta, fin = null) => {
+              res.write(`data: ${JSON.stringify({
+                id: completionId,
+                object: 'chat.completion.chunk',
+                created,
+                model: modelLabel,
+                choices: [{ index: 0, delta, finish_reason: fin }]
+              })}\n\n`);
+            };
+            writeChunk({ role: 'assistant' });
+            if (result.content) {
+              // Emit text in clean slices so streaming UIs render smoothly
+              const step = 120;
+              for (let i = 0; i < result.content.length; i += step) {
+                writeChunk({ content: result.content.slice(i, i + step) });
+              }
+            }
+            if (result.toolCalls) {
+              const streamCalls = result.toolCalls.map((tc, index) => ({
+                index,
+                id: tc.id,
+                type: tc.type || 'function',
+                function: {
+                  name: tc.function?.name || '',
+                  arguments: typeof tc.function?.arguments === 'string'
+                    ? tc.function.arguments
+                    : JSON.stringify(tc.function?.arguments || {})
+                }
+              }));
+              writeChunk({ tool_calls: streamCalls });
+            }
+            writeChunk({}, finishReason);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+
+          const messagePayload = {
+            role: 'assistant',
+            content: result.toolCalls && !result.content ? null : result.content
+          };
+          if (result.toolCalls) {
+            messagePayload.tool_calls = result.toolCalls;
+          }
 
           return sendJson(
             res,
             200,
             {
-              id: `chatcmpl_${crypto.randomBytes(6).toString('hex')}`,
+              id: completionId,
               object: 'chat.completion',
-              created: Math.floor(Date.now() / 1000),
-              model: `${result.providerId}/${result.model}`,
+              created,
+              model: modelLabel,
               choices: [
                 {
                   index: 0,
-                  message: { role: 'assistant', content: result.content },
-                  finish_reason: 'stop'
+                  message: messagePayload,
+                  finish_reason: finishReason
                 }
               ],
               usage: {
@@ -237,12 +303,160 @@ export function createAppServer({
                 attempts: result.attempts
               }
             },
-            {
-              'X-Nexo-Provider': result.providerId,
-              'X-Nexo-Model': result.model,
-              'X-Nexo-Failover': String(result.hadFailover)
-            }
+            baseHeaders
           );
+        } catch (err) {
+          return sendJson(res, err.status || 502, {
+            error: {
+              message: err.message,
+              type: 'nexo_router_error',
+              attempts: err.attempts || []
+            }
+          });
+        }
+      }
+
+      // OpenAI Responses API compatibility (used by newer Codex CLI / Agents SDK)
+      if (method === 'POST' && pathname === '/v1/responses') {
+        const body = await readJsonBody(req);
+        const messages = [];
+        if (typeof body.instructions === 'string' && body.instructions.trim()) {
+          messages.push({ role: 'system', content: body.instructions.trim() });
+        }
+        if (typeof body.input === 'string' && body.input.trim()) {
+          messages.push({ role: 'user', content: body.input });
+        } else if (Array.isArray(body.input)) {
+          for (const item of body.input) {
+            if (!item) continue;
+            if (typeof item === 'string') {
+              messages.push({ role: 'user', content: item });
+            } else if (item.type === 'function_call_output') {
+              messages.push({
+                role: 'tool',
+                tool_call_id: item.call_id || 'call_0',
+                content: typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? '')
+              });
+            } else if (item.type === 'function_call') {
+              messages.push({
+                role: 'assistant',
+                content: null,
+                tool_calls: [{
+                  id: item.call_id || item.id || 'call_0',
+                  type: 'function',
+                  function: { name: item.name || 'tool', arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {}) }
+                }]
+              });
+            } else if (item.role) {
+              const c = Array.isArray(item.content)
+                ? item.content.map((part) => (part?.type === 'input_text' || part?.type === 'output_text' ? { type: 'text', text: part.text || '' } : part))
+                : item.content;
+              messages.push({ role: item.role, content: c });
+            }
+          }
+        }
+
+        if (messages.length === 0) {
+          return sendJson(res, 400, { error: { message: 'El campo input es obligatorio.' } });
+        }
+
+        const mappedTools = Array.isArray(body.tools)
+          ? body.tools
+              .filter((t) => t?.type === 'function' && (t.name || t.function?.name))
+              .map((t) => (t.function ? t : {
+                type: 'function',
+                function: {
+                  name: t.name,
+                  description: t.description || '',
+                  parameters: t.parameters || { type: 'object', properties: {} }
+                }
+              }))
+          : undefined;
+
+        const requestedModel = typeof body.model === 'string' ? body.model : 'auto';
+        const preferredProviderId = requestedModel.includes('/') ? requestedModel.split('/')[0] : 'auto';
+
+        try {
+          const result = await routeChatCompletion({
+            store,
+            messages,
+            systemPrompt: messages.some((m) => m.role === 'system') ? '' : undefined,
+            temperature: typeof body.temperature === 'number' ? body.temperature : undefined,
+            maxTokens: typeof body.max_output_tokens === 'number' ? body.max_output_tokens : undefined,
+            tools: mappedTools,
+            preferredProviderId,
+            fetchImpl
+          });
+
+          const responseId = `resp_${crypto.randomBytes(6).toString('hex')}`;
+          const output = [];
+          if (result.content) {
+            output.push({
+              id: `msg_${crypto.randomBytes(5).toString('hex')}`,
+              type: 'message',
+              role: 'assistant',
+              status: 'completed',
+              content: [{ type: 'output_text', text: result.content, annotations: [] }]
+            });
+          }
+          if (result.toolCalls) {
+            for (const tc of result.toolCalls) {
+              output.push({
+                id: `fc_${crypto.randomBytes(5).toString('hex')}`,
+                type: 'function_call',
+                call_id: tc.id,
+                name: tc.function?.name || 'tool',
+                arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments || {}),
+                status: 'completed'
+              });
+            }
+          }
+
+          const payload = {
+            id: responseId,
+            object: 'response',
+            created_at: Math.floor(Date.now() / 1000),
+            status: 'completed',
+            model: `${result.providerId}/${result.model}`,
+            output,
+            output_text: result.content || '',
+            usage: {
+              input_tokens: result.usage?.promptTokens ?? 0,
+              output_tokens: result.usage?.completionTokens ?? 0,
+              total_tokens: result.usage?.totalTokens ?? ((result.usage?.promptTokens ?? 0) + (result.usage?.completionTokens ?? 0))
+            },
+            nexo_failover: {
+              providerId: result.providerId,
+              providerName: result.providerName,
+              hadFailover: result.hadFailover,
+              latencyMs: result.latencyMs,
+              attempts: result.attempts
+            }
+          };
+
+          const headers = {
+            'X-Nexo-Provider': result.providerId,
+            'X-Nexo-Model': result.model,
+            'X-Nexo-Failover': String(result.hadFailover)
+          };
+
+          if (body.stream) {
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+              ...headers
+            });
+            res.write(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { ...payload, status: 'in_progress', output: [] } })}\n\n`);
+            if (result.content) {
+              res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: result.content })}\n\n`);
+            }
+            res.write(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: payload })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+
+          return sendJson(res, 200, payload, headers);
         } catch (err) {
           return sendJson(res, err.status || 502, {
             error: {

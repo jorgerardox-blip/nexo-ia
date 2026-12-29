@@ -302,12 +302,88 @@ export function classifyError(err) {
   };
 }
 
-function normalizeMessages(messages) {
-  return (messages || [])
-    .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0 && (m.role === 'user' || m.role === 'assistant' || m.role === 'system'))
-    .map((m) => ({
-      role: m.role,
-      content: m.content
+function extractPlainText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part?.type === 'text' && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function normalizeOpenAIMessages(messages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (!m || !m.role) continue;
+    if (m.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: m.tool_call_id || m.id || 'call_0',
+        ...(m.name ? { name: m.name } : {}),
+        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
+      });
+      continue;
+    }
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      out.push({
+        role: 'assistant',
+        content: m.content ?? null,
+        tool_calls: m.tool_calls
+      });
+      continue;
+    }
+    if (m.role === 'user' || m.role === 'assistant' || m.role === 'system' || m.role === 'developer') {
+      const mappedRole = m.role === 'developer' ? 'system' : m.role;
+      if (Array.isArray(m.content) && m.content.length > 0) {
+        out.push({ role: mappedRole, content: m.content });
+      } else if (typeof m.content === 'string' && m.content.trim().length > 0) {
+        out.push({ role: mappedRole, content: m.content });
+      }
+    }
+  }
+  return out;
+}
+
+function parseDataUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('data:')) return null;
+  const match = url.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
+}
+
+function toGeminiFunctionDeclarations(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  return tools
+    .filter((t) => t?.type === 'function' && t?.function?.name)
+    .map((t) => {
+      const fn = t.function;
+      const decl = {
+        name: fn.name,
+        description: fn.description || ''
+      };
+      if (fn.parameters && typeof fn.parameters === 'object') {
+        decl.parameters = fn.parameters;
+      }
+      return decl;
+    });
+}
+
+function toAnthropicTools(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  return tools
+    .filter((t) => t?.type === 'function' && t?.function?.name)
+    .map((t) => ({
+      name: t.function.name,
+      description: t.function.description || '',
+      input_schema: t.function.parameters && typeof t.function.parameters === 'object'
+        ? t.function.parameters
+        : { type: 'object', properties: {} }
     }));
 }
 
@@ -321,7 +397,7 @@ async function fetchWithTimeout(url, options, timeoutMs, fetchImpl = fetch) {
   }
 }
 
-async function callOpenAICompat({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl }) {
+async function callOpenAICompat({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, toolChoice, fetchImpl }) {
   let base = provider.baseUrl.replace(/\/+$/, '');
   if (base.includes('{ACCOUNT_ID}')) {
     const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -334,7 +410,7 @@ async function callOpenAICompat({ provider, apiKey, messages, systemPrompt, temp
     base = base.replace('{ACCOUNT_ID}', encodeURIComponent(accountId));
   }
   const url = `${base}/chat/completions`;
-  const normalized = normalizeMessages(messages);
+  const normalized = normalizeOpenAIMessages(messages);
   const fullMessages = systemPrompt && !normalized.some((m) => m.role === 'system')
     ? [{ role: 'system', content: systemPrompt }, ...normalized]
     : normalized;
@@ -355,6 +431,11 @@ async function callOpenAICompat({ provider, apiKey, messages, systemPrompt, temp
     temperature: typeof temperature === 'number' ? temperature : 0.7,
     max_tokens: maxTokens || provider.maxTokens || 2048
   };
+
+  if (Array.isArray(tools) && tools.length > 0) {
+    body.tools = tools;
+    if (toolChoice !== undefined) body.tool_choice = toolChoice;
+  }
 
   const res = await fetchWithTimeout(
     url,
@@ -386,13 +467,19 @@ async function callOpenAICompat({ provider, apiKey, messages, systemPrompt, temp
     });
   }
 
-  const text = json?.choices?.[0]?.message?.content;
-  if (typeof text !== 'string' || !text.trim()) {
+  const msg = json?.choices?.[0]?.message || {};
+  const text = typeof msg.content === 'string' ? msg.content.trim() : '';
+  const toolCalls = Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 ? msg.tool_calls : null;
+  const finishReason = json?.choices?.[0]?.finish_reason || (toolCalls ? 'tool_calls' : 'stop');
+
+  if (!text && !toolCalls) {
     throw new ProviderError('Respuesta vacía del proveedor', { status: 502, code: 'empty_response' });
   }
 
   return {
-    content: text.trim(),
+    content: text,
+    toolCalls,
+    finishReason,
     model: json?.model || provider.model,
     usage: {
       promptTokens: json?.usage?.prompt_tokens ?? null,
@@ -402,28 +489,80 @@ async function callOpenAICompat({ provider, apiKey, messages, systemPrompt, temp
   };
 }
 
-async function callGemini({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl }) {
+async function callGemini({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, fetchImpl }) {
   const base = provider.baseUrl.replace(/\/+$/, '');
   const modelId = encodeURIComponent(provider.model);
   const url = `${base}/models/${modelId}:generateContent`;
 
-  const normalized = normalizeMessages(messages);
+  const normalized = normalizeOpenAIMessages(messages);
   const sysParts = [];
   if (systemPrompt) sysParts.push(systemPrompt);
   const contents = [];
+  const callIdToName = new Map();
+
+  const pushParts = (role, parts) => {
+    if (!parts || parts.length === 0) return;
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts.push(...parts);
+    } else {
+      contents.push({ role, parts });
+    }
+  };
 
   for (const msg of normalized) {
     if (msg.role === 'system') {
-      sysParts.push(msg.content);
+      const t = extractPlainText(msg.content);
+      if (t) sysParts.push(t);
       continue;
     }
-    const role = msg.role === 'assistant' ? 'model' : 'user';
-    // Gemini expects alternating turns when possible; merge consecutive same-role messages.
-    if (contents.length > 0 && contents[contents.length - 1].role === role) {
-      contents[contents.length - 1].parts.push({ text: msg.content });
-    } else {
-      contents.push({ role, parts: [{ text: msg.content }] });
+    if (msg.role === 'tool') {
+      const fnName = msg.name || callIdToName.get(msg.tool_call_id) || 'tool';
+      let responseObj = { result: msg.content };
+      try {
+        const parsed = JSON.parse(msg.content);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) responseObj = parsed;
+      } catch {
+        // wrap raw string
+      }
+      pushParts('user', [{ functionResponse: { name: fnName, response: responseObj } }]);
+      continue;
     }
+    if (msg.role === 'assistant') {
+      const parts = [];
+      const text = extractPlainText(msg.content);
+      if (text) parts.push({ text });
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          const fnName = tc?.function?.name || 'tool';
+          if (tc?.id) callIdToName.set(tc.id, fnName);
+          let args = {};
+          try {
+            args = typeof tc?.function?.arguments === 'string'
+              ? JSON.parse(tc.function.arguments || '{}')
+              : (tc?.function?.arguments || {});
+          } catch {
+            args = {};
+          }
+          parts.push({ functionCall: { name: fnName, args } });
+        }
+      }
+      pushParts('model', parts);
+      continue;
+    }
+    // user message (text or multimodal image_url)
+    const parts = [];
+    if (Array.isArray(msg.content)) {
+      for (const p of msg.content) {
+        if (p?.type === 'text' && p.text) parts.push({ text: p.text });
+        if (p?.type === 'image_url' && p.image_url?.url) {
+          const parsedData = parseDataUrl(p.image_url.url);
+          if (parsedData) parts.push({ inlineData: parsedData });
+        }
+      }
+    } else {
+      parts.push({ text: msg.content });
+    }
+    pushParts('user', parts);
   }
 
   const body = {
@@ -438,6 +577,11 @@ async function callGemini({ provider, apiKey, messages, systemPrompt, temperatur
     body.systemInstruction = {
       parts: [{ text: sysParts.join('\n\n') }]
     };
+  }
+
+  const decls = toGeminiFunctionDeclarations(tools);
+  if (decls.length > 0) {
+    body.tools = [{ functionDeclarations: decls }];
   }
 
   const res = await fetchWithTimeout(
@@ -475,12 +619,26 @@ async function callGemini({ provider, apiKey, messages, systemPrompt, temperatur
 
   const parts = json?.candidates?.[0]?.content?.parts || [];
   const text = parts.map((p) => p?.text || '').join('').trim();
-  if (!text) {
+  const fnCalls = parts.filter((p) => p?.functionCall?.name);
+  const toolCalls = fnCalls.length > 0
+    ? fnCalls.map((p, idx) => ({
+        id: `call_gem_${Date.now()}_${idx}`,
+        type: 'function',
+        function: {
+          name: p.functionCall.name,
+          arguments: JSON.stringify(p.functionCall.args || {})
+        }
+      }))
+    : null;
+
+  if (!text && !toolCalls) {
     throw new ProviderError('Gemini devolvió una respuesta vacía', { status: 502, code: 'empty_response' });
   }
 
   return {
     content: text,
+    toolCalls,
+    finishReason: toolCalls ? 'tool_calls' : 'stop',
     model: json?.modelVersion || provider.model,
     usage: {
       promptTokens: json?.usageMetadata?.promptTokenCount ?? null,
@@ -490,25 +648,81 @@ async function callGemini({ provider, apiKey, messages, systemPrompt, temperatur
   };
 }
 
-async function callAnthropic({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl }) {
+async function callAnthropic({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, fetchImpl }) {
   const base = provider.baseUrl.replace(/\/+$/, '');
   const url = `${base}/messages`;
 
-  const normalized = normalizeMessages(messages);
+  const normalized = normalizeOpenAIMessages(messages);
   const sysParts = [];
   if (systemPrompt) sysParts.push(systemPrompt);
   const anthropicMessages = [];
 
+  const pushBlocks = (role, blocks) => {
+    if (!blocks || blocks.length === 0) return;
+    if (anthropicMessages.length > 0 && anthropicMessages[anthropicMessages.length - 1].role === role) {
+      anthropicMessages[anthropicMessages.length - 1].content.push(...blocks);
+    } else {
+      anthropicMessages.push({ role, content: blocks });
+    }
+  };
+
   for (const msg of normalized) {
     if (msg.role === 'system') {
-      sysParts.push(msg.content);
+      const t = extractPlainText(msg.content);
+      if (t) sysParts.push(t);
       continue;
     }
-    if (anthropicMessages.length > 0 && anthropicMessages[anthropicMessages.length - 1].role === msg.role) {
-      anthropicMessages[anthropicMessages.length - 1].content += `\n\n${msg.content}`;
-    } else {
-      anthropicMessages.push({ role: msg.role, content: msg.content });
+    if (msg.role === 'tool') {
+      pushBlocks('user', [{
+        type: 'tool_result',
+        tool_use_id: msg.tool_call_id || 'call_0',
+        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '')
+      }]);
+      continue;
     }
+    if (msg.role === 'assistant') {
+      const blocks = [];
+      const text = extractPlainText(msg.content);
+      if (text) blocks.push({ type: 'text', text });
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          let input = {};
+          try {
+            input = typeof tc?.function?.arguments === 'string'
+              ? JSON.parse(tc.function.arguments || '{}')
+              : (tc?.function?.arguments || {});
+          } catch {
+            input = {};
+          }
+          blocks.push({
+            type: 'tool_use',
+            id: tc.id || `call_${Date.now()}`,
+            name: tc?.function?.name || 'tool',
+            input
+          });
+        }
+      }
+      pushBlocks('assistant', blocks);
+      continue;
+    }
+    const blocks = [];
+    if (Array.isArray(msg.content)) {
+      for (const p of msg.content) {
+        if (p?.type === 'text' && p.text) blocks.push({ type: 'text', text: p.text });
+        if (p?.type === 'image_url' && p.image_url?.url) {
+          const parsedData = parseDataUrl(p.image_url.url);
+          if (parsedData) {
+            blocks.push({
+              type: 'image',
+              source: { type: 'base64', media_type: parsedData.mimeType, data: parsedData.data }
+            });
+          }
+        }
+      }
+    } else {
+      blocks.push({ type: 'text', text: msg.content });
+    }
+    pushBlocks('user', blocks);
   }
 
   const body = {
@@ -520,6 +734,11 @@ async function callAnthropic({ provider, apiKey, messages, systemPrompt, tempera
 
   if (sysParts.length > 0) {
     body.system = sysParts.join('\n\n');
+  }
+
+  const aTools = toAnthropicTools(tools);
+  if (aTools.length > 0) {
+    body.tools = aTools;
   }
 
   const res = await fetchWithTimeout(
@@ -556,13 +775,25 @@ async function callAnthropic({ provider, apiKey, messages, systemPrompt, tempera
     });
   }
 
-  const text = (json?.content || [])
+  const contentBlocks = json?.content || [];
+  const text = contentBlocks
     .filter((block) => block?.type === 'text')
     .map((block) => block.text)
     .join('')
     .trim();
+  const toolUses = contentBlocks.filter((block) => block?.type === 'tool_use');
+  const toolCalls = toolUses.length > 0
+    ? toolUses.map((u) => ({
+        id: u.id,
+        type: 'function',
+        function: {
+          name: u.name,
+          arguments: JSON.stringify(u.input || {})
+        }
+      }))
+    : null;
 
-  if (!text) {
+  if (!text && !toolCalls) {
     throw new ProviderError('Anthropic devolvió una respuesta vacía', { status: 502, code: 'empty_response' });
   }
 
@@ -570,6 +801,8 @@ async function callAnthropic({ provider, apiKey, messages, systemPrompt, tempera
   const outputTokens = json?.usage?.output_tokens ?? null;
   return {
     content: text,
+    toolCalls,
+    finishReason: toolCalls ? 'tool_calls' : 'stop',
     model: json?.model || provider.model,
     usage: {
       promptTokens: inputTokens,
@@ -579,14 +812,14 @@ async function callAnthropic({ provider, apiKey, messages, systemPrompt, tempera
   };
 }
 
-export async function invokeProvider({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl }) {
+export async function invokeProvider({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, toolChoice, fetchImpl }) {
   if (provider.adapter === 'gemini') {
-    return callGemini({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl });
+    return callGemini({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, fetchImpl });
   }
   if (provider.adapter === 'anthropic') {
-    return callAnthropic({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl });
+    return callAnthropic({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, fetchImpl });
   }
-  return callOpenAICompat({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, fetchImpl });
+  return callOpenAICompat({ provider, apiKey, messages, systemPrompt, temperature, maxTokens, tools, toolChoice, fetchImpl });
 }
 
 /**

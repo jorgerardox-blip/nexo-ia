@@ -174,7 +174,7 @@
         <div class="tabs" role="tablist">
           <button class="tab active" data-tab="providers" role="tab" aria-selected="true">Cadena de IAs</button>
           <button class="tab" data-tab="general" role="tab" aria-selected="false">Hilo y Simulador</button>
-          <button class="tab" data-tab="cloud" role="tab" aria-selected="false">Despliegue en Nube</button>
+          <button class="tab" data-tab="cloud" role="tab" aria-selected="false">Usar como Codex</button>
         </div>
 
         <div class="drawer-body">
@@ -240,17 +240,33 @@
             </form>
           </div>
 
-          <!-- Tab: Cloud -->
+          <!-- Tab: Cloud & Codex -->
           <div id="tab-cloud" class="tab-panel hidden">
             <div class="cloud-guide">
-              <h3>Tu propia API unificada en la nube</h3>
+              <h3>Usá todas tus IAs unidas como Codex</h3>
               <p class="muted">
-                Además de este chat, NexoIA expone un endpoint compatible con OpenAI. Cualquier app, bot o script puede apuntar a él y saltar automáticamente de IA cuando se agote la cuota.
+                NexoIA soporta <strong>llamadas a herramientas (<code>tools</code> / <code>tool_calls</code>)</strong>, <strong>streaming SSE</strong>, <strong>imágenes</strong> y los endpoints <code>/v1/chat/completions</code> y <code>/v1/responses</code>. Podés conectarlo directo a <strong>Codex CLI</strong>, <strong>OpenCode</strong>, <strong>Cline</strong>, <strong>OpenHands</strong>, <strong>Agent S</strong> o <strong>Browser Use</strong>.
               </p>
 
               <div class="code-card">
                 <div class="code-card-header">
-                  <span>Endpoint unificado</span>
+                  <span>Codex CLI (~/.codex/config.toml)</span>
+                  <button type="button" class="link-btn" data-copy-target="codex-config-code">Copiar</button>
+                </div>
+                <pre id="codex-config-code"></pre>
+              </div>
+
+              <div class="code-card">
+                <div class="code-card-header">
+                  <span>OpenCode (opencode.json · gratis estilo Codex)</span>
+                  <button type="button" class="link-btn" data-copy-target="opencode-config-code">Copiar</button>
+                </div>
+                <pre id="opencode-config-code"></pre>
+              </div>
+
+              <div class="code-card">
+                <div class="code-card-header">
+                  <span>Endpoint universal (Cline, Kilo Code, OpenHands, Agent S, curl)</span>
                   <button type="button" class="link-btn" data-copy-target="cloud-endpoint-code">Copiar</button>
                 </div>
                 <pre id="cloud-endpoint-code"></pre>

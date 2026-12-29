@@ -378,9 +378,42 @@ function renderSettings() {
     el('setting-max-history').value = String(state.settings.maxHistoryMessages ?? 40);
   }
 
-  // Cloud endpoint preview
+  // Cloud & Codex endpoint previews
   const origin = window.location.origin;
-  el('cloud-endpoint-code').textContent = `curl ${origin}/v1/chat/completions \\
+  if (el('codex-config-code')) {
+    el('codex-config-code').textContent = `model = "auto"
+model_provider = "nexo"
+
+[model_providers.nexo]
+name = "NexoIA"
+base_url = "${origin}/v1"
+env_key = "NEXO_API_KEY"
+wire_api = "responses"`;
+  }
+  if (el('opencode-config-code')) {
+    el('opencode-config-code').textContent = `{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "nexo": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "NexoIA (Failover)",
+      "options": {
+        "baseURL": "${origin}/v1",
+        "apiKey": "{env:NEXO_API_KEY}"
+      },
+      "models": {
+        "auto": { "name": "NexoIA Auto (salto de cuota)" }
+      }
+    }
+  },
+  "model": "nexo/auto"
+}`;
+  }
+  el('cloud-endpoint-code').textContent = `Base URL: ${origin}/v1
+Model:    auto
+API Key:  TU_APP_ACCESS_KEY
+
+curl ${origin}/v1/chat/completions \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer TU_APP_ACCESS_KEY" \\
   -d '{

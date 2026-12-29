@@ -229,3 +229,126 @@ test('HTTP server protects routes with APP_ACCESS_KEY and exposes /v1/chat/compl
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('supports Codex tool calling, SSE streaming, and /v1/responses with automatic failover', async () => {
+  const file = tmpDataFile('codex');
+  const seenBodies = [];
+  const fakeFetch = async (url, opts) => {
+    const parsed = JSON.parse(opts.body);
+    seenBodies.push({ url, parsed });
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return mockResponse(429, { error: { message: 'quota exhausted' } });
+    }
+    if (url.includes('api.groq.com')) {
+      return mockResponse(200, {
+        model: 'llama-3.3-70b-versatile',
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_shell_1',
+                  type: 'function',
+                  function: { name: 'run_shell', arguments: '{"cmd":"ls -la"}' }
+                }
+              ]
+            }
+          }
+        ],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+      });
+    }
+    return mockResponse(500, { error: 'unexpected' });
+  };
+
+  const { server, store } = createAppServer({
+    dataFile: file,
+    accessKey: 'codex-key',
+    env: {
+      GEMINI_API_KEY: 'AIzaSecretGemini',
+      GROQ_API_KEY: 'gsk_SecretGroq'
+    },
+    fetchImpl: fakeFetch
+  });
+  store.updateSettings({ demoMode: false });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Non-streaming tool call failover preserving system, tool_calls, and role:tool
+    const toolRes = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer codex-key' },
+      body: JSON.stringify({
+        model: 'auto',
+        messages: [
+          { role: 'system', content: 'Sos un agente Codex.' },
+          { role: 'user', content: 'Listá archivos.' },
+          { role: 'assistant', content: null, tool_calls: [{ id: 'prev_1', type: 'function', function: { name: 'pwd', arguments: '{}' } }] },
+          { role: 'tool', tool_call_id: 'prev_1', content: '/app' }
+        ],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'run_shell',
+              description: 'Run command',
+              parameters: { type: 'object', properties: { cmd: { type: 'string' } } }
+            }
+          }
+        ]
+      })
+    });
+    assert.equal(toolRes.status, 200);
+    assert.equal(toolRes.headers.get('x-nexo-failover'), 'true');
+    const toolJson = await toolRes.json();
+    assert.equal(toolJson.choices[0].finish_reason, 'tool_calls');
+    assert.equal(toolJson.choices[0].message.tool_calls[0].function.name, 'run_shell');
+
+    const groqBody = seenBodies.find((b) => b.url.includes('api.groq.com')).parsed;
+    assert.equal(groqBody.tools[0].function.name, 'run_shell');
+    assert.ok(groqBody.messages.some((m) => m.role === 'tool' && m.tool_call_id === 'prev_1'));
+    assert.ok(groqBody.messages.some((m) => m.role === 'system' && m.content.includes('Codex')));
+
+    // 2. Streaming SSE chat completions with tool_calls
+    const sseRes = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer codex-key' },
+      body: JSON.stringify({
+        model: 'auto',
+        stream: true,
+        messages: [{ role: 'user', content: 'Usá la terminal' }]
+      })
+    });
+    assert.equal(sseRes.status, 200);
+    assert.ok((sseRes.headers.get('content-type') || '').includes('text/event-stream'));
+    const sseText = await sseRes.text();
+    assert.ok(sseText.includes('"tool_calls"'));
+    assert.ok(sseText.includes('data: [DONE]'));
+
+    // 3. OpenAI /v1/responses compatibility
+    const respRes = await fetch(`${base}/v1/responses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer codex-key' },
+      body: JSON.stringify({
+        model: 'auto',
+        instructions: 'Sos Codex.',
+        input: 'Ejecutá ls -la',
+        tools: [{ type: 'function', name: 'run_shell', description: 'Run cmd', parameters: { type: 'object' } }]
+      })
+    });
+    assert.equal(respRes.status, 200);
+    const respJson = await respRes.json();
+    assert.equal(respJson.object, 'response');
+    assert.equal(respJson.output[0].type, 'function_call');
+    assert.equal(respJson.output[0].name, 'run_shell');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+

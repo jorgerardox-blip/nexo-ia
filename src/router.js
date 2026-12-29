@@ -12,6 +12,8 @@ export async function routeChatCompletion({
   systemPrompt,
   temperature,
   maxTokens,
+  tools,
+  toolChoice,
   preferredProviderId = null,
   simulateQuotaIds = [],
   demoModeOverride = null,
@@ -22,8 +24,11 @@ export async function routeChatCompletion({
   const isDemo = demoModeOverride !== null ? Boolean(demoModeOverride) : Boolean(settings.demoMode);
   const maxHistory = settings.maxHistoryMessages || 40;
 
-  // Keep system message (if provided) and the most recent turns within maxHistory
-  const trimmedMessages = messages.length > maxHistory ? messages.slice(-maxHistory) : messages;
+  // Keep leading system/developer messages intact when trimming long agent threads
+  const systemMsgs = messages.filter((m) => m?.role === 'system' || m?.role === 'developer');
+  const nonSystemMsgs = messages.filter((m) => m?.role !== 'system' && m?.role !== 'developer');
+  const trimmedNonSystem = nonSystemMsgs.length > maxHistory ? nonSystemMsgs.slice(-maxHistory) : nonSystemMsgs;
+  const trimmedMessages = [...systemMsgs, ...trimmedNonSystem];
   const finalSystemPrompt = systemPrompt !== undefined ? systemPrompt : settings.systemPrompt;
   const finalTemp = typeof temperature === 'number' ? temperature : settings.temperature;
 
@@ -103,6 +108,8 @@ export async function routeChatCompletion({
             systemPrompt: finalSystemPrompt,
             temperature: finalTemp,
             maxTokens,
+            tools,
+            toolChoice,
             fetchImpl
           });
 
@@ -127,6 +134,8 @@ export async function routeChatCompletion({
 
       return {
         content: result.content,
+        toolCalls: result.toolCalls || null,
+        finishReason: result.finishReason || (result.toolCalls ? 'tool_calls' : 'stop'),
         providerId: provider.id,
         providerName: provider.name,
         model: result.model || provider.model,
