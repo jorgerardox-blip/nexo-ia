@@ -352,3 +352,90 @@ test('supports Codex tool calling, SSE streaming, and /v1/responses with automat
   }
 });
 
+test('auto-switches off demoMode when env API key is added and serves mouse-control step + script download', async () => {
+  const file = tmpDataFile('mouse');
+  // Boot 1: no keys -> demoMode true
+  const s1 = new StateStore(file, { env: {} });
+  assert.equal(s1.getSettings().demoMode, true);
+
+  // Boot 2: user adds GEMINI_API_KEY in Render Environment -> auto-switches to live mode
+  const s2 = new StateStore(file, { env: { GEMINI_API_KEY: 'AIzaLiveKey123' } });
+  assert.equal(s2.getSettings().demoMode, false);
+
+  const fakeFetch = async (url) => {
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return mockResponse(429, { error: { message: 'quota exceeded' } });
+    }
+    if (url.includes('api.groq.com')) {
+      return mockResponse(200, {
+        model: 'llama-3.3-70b-versatile',
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_mouse_1',
+                  type: 'function',
+                  function: {
+                    name: 'computer_action',
+                    arguments: JSON.stringify({ action: 'click', x: 9999, y: 240, reason: 'Abrir el menú principal' })
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      });
+    }
+    return mockResponse(500, { error: 'unexpected' });
+  };
+
+  const { server } = createAppServer({
+    dataFile: file,
+    accessKey: 'mouse-key',
+    env: {
+      GEMINI_API_KEY: 'AIzaLiveKey123',
+      GROQ_API_KEY: 'gsk_LiveGroq123'
+    },
+    fetchImpl: fakeFetch
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const stepRes = await fetch(`${base}/api/computer/step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer mouse-key' },
+      body: JSON.stringify({
+        goal: 'Abrí el menú',
+        width: 1280,
+        height: 720,
+        screenshotDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        history: [{ action: 'wait', reason: 'Cargando pantalla' }]
+      })
+    });
+    assert.equal(stepRes.status, 200);
+    assert.equal(stepRes.headers.get('x-nexo-failover'), 'true');
+    const stepJson = await stepRes.json();
+    assert.equal(stepJson.providerId, 'groq');
+    assert.equal(stepJson.action.action, 'click');
+    assert.equal(stepJson.action.x, 1280); // safely clamped to screen width
+    assert.equal(stepJson.action.y, 240);
+
+    const dlRes = await fetch(`${base}/api/download/mouse-agent`, {
+      headers: { Authorization: 'Bearer mouse-key' }
+    });
+    assert.equal(dlRes.status, 200);
+    const scriptText = await dlRes.text();
+    assert.ok(scriptText.includes('pyautogui.FAILSAFE = True'));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+

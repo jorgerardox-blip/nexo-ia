@@ -17,6 +17,7 @@ function defaultState() {
     settings: {
       systemPrompt: DEFAULT_SYSTEM_PROMPT,
       demoMode: false,
+      demoModeManual: false,
       temperature: 0.7,
       maxHistoryMessages: 40
     },
@@ -41,8 +42,9 @@ export class StateStore {
   }
 
   load() {
+    const fileExisted = fs.existsSync(this.filePath);
     try {
-      if (fs.existsSync(this.filePath)) {
+      if (fileExisted) {
         const raw = fs.readFileSync(this.filePath, 'utf8');
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -54,12 +56,15 @@ export class StateStore {
       this.state = defaultState();
     }
 
-    // If no real API keys exist yet on first boot, enable demoMode hint (without forcing if explicitly set).
-    if (!fs.existsSync(this.filePath)) {
-      const anyRealKey = this.state.providers.some((p) => Boolean(this.resolveApiKey(p.id).key));
+    const anyRealKey = this.state.providers.some((p) => Boolean(this.resolveApiKey(p.id).key));
+    if (!fileExisted) {
       if (!anyRealKey) {
         this.state.settings.demoMode = true;
       }
+      this.save();
+    } else if (!this.state.settings.demoModeManual && this.state.settings.demoMode && anyRealKey) {
+      // Automatically switch to live mode when the user adds env/real API keys and restarts
+      this.state.settings.demoMode = false;
       this.save();
     }
   }
@@ -121,6 +126,7 @@ export class StateStore {
     }
     if (typeof patch.demoMode === 'boolean') {
       this.state.settings.demoMode = patch.demoMode;
+      this.state.settings.demoModeManual = true;
     }
     if (typeof patch.temperature === 'number' && Number.isFinite(patch.temperature)) {
       this.state.settings.temperature = Math.min(2, Math.max(0, patch.temperature));
@@ -220,6 +226,9 @@ export class StateStore {
         throw new Error('Guardar claves desde la web está deshabilitado (ALLOW_UI_KEYS=false). Usá variables de entorno en la nube.');
       }
       p.savedApiKey = patch.apiKey.trim();
+      if (p.savedApiKey && !this.state.settings.demoModeManual) {
+        this.state.settings.demoMode = false;
+      }
       // Clearing or updating key resets auth cooldown immediately
       if (this.state.cooldowns[id]?.kind === 'auth_error') {
         delete this.state.cooldowns[id];

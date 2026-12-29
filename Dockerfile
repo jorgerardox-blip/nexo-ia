@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json ./
 COPY src ./src
 COPY public ./public
+COPY client ./client
 
 RUN mkdir -p /app/data && chown -R node:node /app/data
 

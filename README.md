@@ -1,90 +1,66 @@
 # NexoIA — Base Multi-IA con Salto Automático por Cuota en la Nube
 
-**NexoIA** es un enrutador y chat web en la nube que unifica varias inteligencias artificiales (**Google Gemini, Groq, OpenRouter, Mistral, DeepSeek, OpenAI, Anthropic Claude** y cualquier API compatible con OpenAI) detrás de **un solo hilo de conversación**.
+**NexoIA** une **7 APIs gratuitas sin tarjeta** (**Google Gemini, OpenRouter `openrouter/free`, Groq, SambaNova, NVIDIA NIM, Cloudflare Workers AI y Cohere**) —más opcionales de pago como OpenAI, Anthropic Claude, DeepSeek y Mistral— detrás de **un solo hilo de conversación**, **endpoint compatible con Codex** (`/v1/chat/completions` + `/v1/responses`) y **control de mouse en tu PC** (`/api/computer/step`).
 
-Cuando la IA principal agota su cuota (`429`, `RESOURCE_EXHAUSTED`, `insufficient_quota`, `402`, servidor saturado `503`/`529` o tiempo agotado):
-1. La marca automáticamente **en pausa (cooldown)** respetando el header `Retry-After` (o con backoff progresivo).
-2. **Salta al instante a la siguiente IA** de tu cadena de prioridad.
-3. Le envía **todo el hilo de conversación anterior** para que la charla continúe sin perder contexto.
-4. Te muestra qué IA respondió y un aviso desplegable con el detalle del salto.
-
-> **Importante:** NexoIA se conecta mediante **claves API oficiales** (no mezcla cuentas personales de chat del navegador). Para empezar **gratis**, podés crear claves gratuitas en [Google AI Studio (Gemini)](https://aistudio.google.com/apikey), [Groq](https://console.groq.com/keys) y [OpenRouter](https://openrouter.ai/keys) (modelos `:free`).
+Cuando la IA principal agota su cuota (`429`, `RESOURCE_EXHAUSTED`, `insufficient_quota`, `402`, servidor saturado `503`/`529` o timeout):
+1. La pone automáticamente **en pausa (cooldown)** respetando `Retry-After`.
+2. **Salta al instante a la siguiente IA** de tu cadena enviándole **todo el hilo anterior** (incluyendo `tools`, `tool_calls`, `role: "tool"` y capturas de pantalla).
+3. Te muestra qué IA respondió y el detalle del salto.
 
 ---
 
-## Probarlo ahora (sin claves API)
+## Usarlo como Codex (OpenCode, Codex CLI, Cline, OpenHands)
+
+NexoIA soporta `tools` / `tool_calls`, `role: "tool"`, imágenes (`image_url`), **streaming SSE (`stream: true`)**, `POST /v1/chat/completions` y `POST /v1/responses`.
+
+En la pestaña **Configurar IAs y Nube → Usar como Codex** tenés los bloques listos para copiar con tu URL real de Render:
+- **OpenCode** (`opencode.json` — alternativa gratis estilo Codex)
+- **Codex CLI** (`~/.codex/config.toml`)
+- **Cline / Kilo Code / OpenHands / Agent S / Browser Use** (`Base URL: https://TU-APP.onrender.com/v1`, `Model: auto`, `API Key: tu APP_ACCESS_KEY`)
+
+---
+
+## Controlar el mouse y teclado de tu PC (`nexo-mouse-agent.py`)
+
+El script [`client/nexo-mouse-agent.py`](client/nexo-mouse-agent.py) conecta tu computadora (**Windows / macOS / Linux**) a tu NexoIA en la nube:
 
 ```bash
-cd nexo-ia
-npm start
+pip install pyautogui mss pillow
+python nexo-mouse-agent.py \
+  --url https://TU-APP.onrender.com \
+  --key TU_APP_ACCESS_KEY \
+  --goal "Abrí el bloc de notas y escribí hola"
 ```
 
-Abrí `http://localhost:3000`. Si todavía no cargaste ninguna clave API, arranca en **Modo Simulador**:
-- Escribí varios mensajes seguidos en el mismo hilo.
-- Activá **"Simular cuota agotada en IA #1"** y enviá otro mensaje.
-- Vas a ver en vivo cómo detecta el error `429`, pone en pausa a Google Gemini y salta a Groq **recordando todo el hilo anterior**.
+- **Modo seguro por defecto:** te muestra cada clic y te pide confirmar con `Enter` (con `--auto` ejecuta sin preguntar).
+- **Freno de emergencia:** mové el mouse rápido a la esquina superior izquierda `(0, 0)` o presioná `Ctrl+C`.
 
-Correr tests automáticos del motor de failover:
+---
+
+## Claves gratis (sin tarjeta)
+
+Agregalas en **Render → Environment** (al detectar una clave real en variables de entorno, NexoIA sale automáticamente de *Modo simulador*):
+
+| Proveedor | Variable | Link |
+| :--- | :--- | :--- |
+| Google Gemini | `GEMINI_API_KEY` | https://aistudio.google.com/apikey |
+| OpenRouter (`openrouter/free`) | `OPENROUTER_API_KEY` | https://openrouter.ai/keys |
+| Groq | `GROQ_API_KEY` | https://console.groq.com/keys |
+| SambaNova | `SAMBANOVA_API_KEY` | https://cloud.sambanova.ai/apis |
+| NVIDIA NIM | `NVIDIA_API_KEY` | https://build.nvidia.com |
+| Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | https://dash.cloudflare.com/ |
+| Cohere (Trial) | `COHERE_API_KEY` | https://dashboard.cohere.com/api-keys |
+
+---
+
+## Desarrollo local y tests
 
 ```bash
+npm start
 npm test
 ```
 
----
-
-## Subirlo a la nube
-
-### Opción 1: Render.com (más simple, plan gratuito)
-1. Subí esta carpeta a un repositorio de GitHub.
-2. En [Render](https://render.com), elegí **New → Blueprint** y seleccioná el repositorio (usa `render.yaml` automáticamente).
-3. Cargá tus claves en las variables de entorno (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, etc.).
-4. Guardá la clave `APP_ACCESS_KEY` generada por Render para entrar a tu chat protegido.
-
-> Nota: En el plan gratuito de Render el disco `/tmp` es temporal. Si querés que tus hilos queden guardados para siempre tras reinicios, usá **Fly.io** (con volumen persistente ya configurado en `fly.toml`), **Railway** con volumen en `/app/data`, o agregá un disco persistente en Render.
-
-### Opción 2: Fly.io (región `gru` São Paulo + volumen persistente)
-```bash
-fly launch --no-deploy
-fly volumes create nexo_data --region gru --size 1
-fly secrets set APP_ACCESS_KEY="tu-clave-secreta" GEMINI_API_KEY="..." GROQ_API_KEY="..." OPENROUTER_API_KEY="..."
-fly deploy
-```
-
-### Opción 3: Railway o cualquier servidor con Docker
-```bash
-docker build -t nexo-ia .
-docker run -d -p 3000:3000 \
-  -v $(pwd)/data:/app/data \
-  -e APP_ACCESS_KEY="tu-clave-secreta" \
-  -e GEMINI_API_KEY="..." \
-  -e GROQ_API_KEY="..." \
-  -e OPENROUTER_API_KEY="..." \
-  nexo-ia
-```
-
----
-
-## Usar tu NexoIA en la nube desde otras apps (`/v1/chat/completions`)
-
-NexoIA expone una API compatible con OpenAI:
-
-```bash
-curl https://TU-APP.onrender.com/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer TU_APP_ACCESS_KEY" \
-  -d '{
-    "model": "auto",
-    "messages": [
-      {"role": "user", "content": "Hola, ¿seguís el hilo?"}
-    ]
-  }'
-```
-
-La respuesta incluye el campo `nexo_failover` y los headers `X-Nexo-Provider`, `X-Nexo-Model` y `X-Nexo-Failover`.
-
----
-
-## Seguridad
-- Nunca subas tu archivo `.env` ni tus claves API a GitHub.
-- En la nube pública configurá siempre `APP_ACCESS_KEY` y `ALLOW_UI_KEYS=false`.
-- Todas las claves mostradas en la interfaz se enmascaran (`AIza••••1234`) y se redactan automáticamente de cualquier mensaje de error.
+## Despliegue en la nube
+- **Render (gratis):** Blueprint listo en `render.yaml` (se despliega sin claves obligatorias).
+- **Fly.io (volumen persistente en `gru`):** `fly.toml`.
+- **Railway / Docker:** `railway.json` y `Dockerfile`.

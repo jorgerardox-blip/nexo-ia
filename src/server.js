@@ -6,11 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { StateStore } from './store.js';
 import { routeChatCompletion } from './router.js';
 import { invokeProvider, classifyError } from './providers.js';
+import { runComputerStep } from './desktop.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const CLIENT_DIR = path.join(ROOT_DIR, 'client');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -466,6 +468,47 @@ export function createAppServer({
             }
           });
         }
+      }
+
+      // ===== Computer Use (Mouse / Keyboard / Screen) API =====
+      if (method === 'POST' && pathname === '/api/computer/step') {
+        const body = await readJsonBody(req, 6 * 1024 * 1024);
+        try {
+          const stepResult = await runComputerStep({
+            store,
+            goal: body.goal,
+            screenshotDataUrl: body.screenshotDataUrl || '',
+            width: Number(body.width) || 1280,
+            height: Number(body.height) || 720,
+            history: Array.isArray(body.history) ? body.history : [],
+            preferredProviderId: body.preferredProviderId || 'auto',
+            simulateQuotaIds: Array.isArray(body.simulateQuotaIds) ? body.simulateQuotaIds : [],
+            fetchImpl
+          });
+          return sendJson(res, 200, stepResult, {
+            'X-Nexo-Provider': stepResult.providerId,
+            'X-Nexo-Failover': String(stepResult.hadFailover)
+          });
+        } catch (err) {
+          return sendJson(res, err.status || 502, {
+            error: err.message,
+            attempts: err.attempts || []
+          });
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/download/mouse-agent') {
+        const scriptPath = path.join(CLIENT_DIR, 'nexo-mouse-agent.py');
+        if (!fs.existsSync(scriptPath)) {
+          return sendJson(res, 404, { error: 'Script de mouse no encontrado.' });
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/x-python; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="nexo-mouse-agent.py"',
+          'Cache-Control': 'no-store'
+        });
+        fs.createReadStream(scriptPath).pipe(res);
+        return;
       }
 
       // ===== App API Endpoints =====

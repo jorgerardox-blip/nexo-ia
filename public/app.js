@@ -409,6 +409,13 @@ wire_api = "responses"`;
   "model": "nexo/auto"
 }`;
   }
+  if (el('mouse-agent-code')) {
+    el('mouse-agent-code').textContent = `pip install pyautogui mss pillow
+python nexo-mouse-agent.py \\
+  --url ${origin} \\
+  --key TU_APP_ACCESS_KEY \\
+  --goal "Abrí el bloc de notas y escribí hola"`;
+  }
   el('cloud-endpoint-code').textContent = `Base URL: ${origin}/v1
 Model:    auto
 API Key:  TU_APP_ACCESS_KEY
@@ -855,6 +862,25 @@ document.querySelectorAll('[data-copy-target]').forEach((btn) => {
     showToast('Copiado al portapapeles');
   });
 });
+
+if (el('btn-download-mouse-agent')) {
+  el('btn-download-mouse-agent').addEventListener('click', async () => {
+    try {
+      const headers = state.accessKey ? { 'x-access-key': state.accessKey } : {};
+      const res = await fetch('/api/download/mouse-agent', { headers });
+      if (!res.ok) throw new Error('No se pudo descargar el script.');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'nexo-mouse-agent.py';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast('Descargado nexo-mouse-agent.py');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
 
 el('auth-form').addEventListener('submit', async (e) => {
   e.preventDefault();
