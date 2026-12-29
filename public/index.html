@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NexoIA — Enrutador Multi-IA en la Nube</title>
+    <meta
+      name="description"
+      content="Un solo hilo de conversación conectado a múltiples IAs en la nube. Cuando una agota su cuota, NexoIA salta automáticamente a la siguiente sin perder contexto."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- Optional access key gate when APP_ACCESS_KEY is set on the cloud server -->
+    <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <form id="auth-form" class="auth-card">
+        <div class="brand-mark-lg" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v6" />
+            <path d="M12 15v6" />
+            <path d="M5 12h4l3-3 3 3h4" />
+            <circle cx="5" cy="12" r="2" />
+            <circle cx="19" cy="12" r="2" />
+          </svg>
+        </div>
+        <h2 id="auth-title">NexoIA protegido</h2>
+        <p class="muted">Este servidor en la nube requiere tu clave de acceso (`APP_ACCESS_KEY`) para proteger tus cuotas.</p>
+        <label class="field">
+          <span>Clave de acceso</span>
+          <input id="auth-key-input" type="password" placeholder="Ingresá tu clave..." autocomplete="current-password" required />
+        </label>
+        <p id="auth-error" class="form-error hidden"></p>
+        <button type="submit" class="btn btn-primary btn-full">Entrar</button>
+      </form>
+    </div>
+
+    <div class="app-shell">
+      <!-- Sidebar backdrop for mobile -->
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- Left Sidebar -->
+      <aside id="sidebar" class="sidebar" aria-label="Conversaciones y estado de IAs">
+        <div class="sidebar-header">
+          <div class="brand">
+            <div class="brand-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="6" cy="12" r="2.2" />
+                <circle cx="18" cy="6" r="2.2" />
+                <circle cx="18" cy="18" r="2.2" />
+                <path d="M8.1 11.1L15.9 6.9" />
+                <path d="M8.1 12.9L15.9 17.1" />
+              </svg>
+            </div>
+            <div>
+              <h1 class="brand-name">NexoIA</h1>
+              <span class="brand-sub">Base multi-IA</span>
+            </div>
+          </div>
+          <button id="btn-close-sidebar" class="icon-btn mobile-only" aria-label="Cerrar menú">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <button id="btn-new-thread" class="btn btn-primary btn-new-thread">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+          Nueva conversación
+        </button>
+
+        <div class="sidebar-section threads-section">
+          <div class="section-label">
+            <span>Hilos guardados</span>
+            <span id="thread-count" class="count-chip">0</span>
+          </div>
+          <nav id="thread-list" class="thread-list" aria-label="Lista de hilos"></nav>
+        </div>
+
+        <div class="sidebar-section chain-section">
+          <div class="section-label">
+            <span>Orden de respaldo</span>
+            <button id="btn-reset-all-cooldowns" class="link-btn hidden" title="Reactivar todas las IAs en pausa">Reactivar</button>
+          </div>
+          <ul id="sidebar-chain-list" class="mini-chain-list" aria-label="Estado de proveedores"></ul>
+          <button id="btn-open-settings" class="btn btn-secondary btn-full">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Configurar IAs y Nube
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Chat Area -->
+      <main class="chat-main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="btn-open-sidebar" class="icon-btn mobile-only" aria-label="Abrir conversaciones">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            </button>
+            <div class="thread-heading-wrap">
+              <h2 id="active-thread-title" class="thread-title">Nueva conversación</h2>
+              <div class="thread-meta">
+                <span id="mode-indicator" class="status-inline"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <select id="preferred-provider-select" class="compact-select" aria-label="IA inicial preferida" title="Elegí automático o fijá una IA inicial">
+              <option value="auto">Modo automático</option>
+            </select>
+            <button id="btn-export-thread" class="icon-btn" title="Exportar conversación (Markdown)" aria-label="Exportar conversación">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </button>
+            <button id="btn-theme-toggle" class="icon-btn" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
+              <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+              <svg id="theme-icon-moon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <section id="messages-container" class="messages-container" aria-live="polite">
+          <!-- Welcome screen or message list injected dynamically -->
+        </section>
+
+        <footer class="composer-wrap">
+          <div id="demo-banner" class="demo-banner hidden">
+            <div class="demo-banner-text">
+              <strong>Modo simulador activo</strong> — podés probar ahora mismo el salto por cuota sin claves API.
+            </div>
+            <button id="btn-simulate-next" type="button" class="chip-toggle" aria-pressed="false">
+              <span class="chip-dot"></span>
+              Simular cuota agotada en IA #1
+            </button>
+          </div>
+
+          <form id="chat-form" class="composer">
+            <textarea
+              id="chat-input"
+              rows="1"
+              placeholder="Escribí tu mensaje… si la IA actual se queda sin cuota, salta automáticamente a la siguiente"
+              aria-label="Mensaje para la IA"
+            ></textarea>
+            <div class="composer-actions">
+              <span id="composer-hint" class="composer-hint">Enter para enviar · Shift+Enter nueva línea</span>
+              <button id="btn-send" type="submit" class="btn-send" aria-label="Enviar mensaje">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="19" x2="12" y2="5" />
+                  <polyline points="5 12 12 5 19 12" />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </footer>
+      </main>
+    </div>
+
+    <!-- Settings / Cloud Drawer -->
+    <div id="settings-overlay" class="drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="drawer">
+        <div class="drawer-header">
+          <div>
+            <h2 id="settings-title">Configuración de IAs y Nube</h2>
+            <p class="muted">Reordená la cadena de respaldo, conectá tus claves y desplegá tu API unificada.</p>
+          </div>
+          <button id="btn-close-settings" class="icon-btn" aria-label="Cerrar configuración">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="providers" role="tab" aria-selected="true">Cadena de IAs</button>
+          <button class="tab" data-tab="general" role="tab" aria-selected="false">Hilo y Simulador</button>
+          <button class="tab" data-tab="cloud" role="tab" aria-selected="false">Despliegue en Nube</button>
+        </div>
+
+        <div class="drawer-body">
+          <!-- Tab: Providers -->
+          <div id="tab-providers" class="tab-panel">
+            <div class="stats-strip" id="stats-strip"></div>
+            <div id="providers-editor" class="providers-editor"></div>
+
+            <details class="add-provider-box">
+              <summary>+ Agregar otra IA compatible con OpenAI (Together, Fireworks, Ollama Cloud, etc.)</summary>
+              <form id="add-provider-form" class="add-provider-form">
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Nombre</span>
+                    <input id="custom-name" type="text" placeholder="Ej: Together AI" required />
+                  </label>
+                  <label class="field">
+                    <span>Modelo</span>
+                    <input id="custom-model" type="text" placeholder="Ej: meta-llama/Llama-3.3-70B-Instruct-Turbo" required />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>URL base de la API</span>
+                  <input id="custom-base-url" type="url" placeholder="https://api.together.xyz/v1" required />
+                </label>
+                <label class="field">
+                  <span>Clave API (opcional ahora)</span>
+                  <input id="custom-api-key" type="password" placeholder="sk-..." />
+                </label>
+                <button type="submit" class="btn btn-primary">Agregar a la cadena</button>
+              </form>
+            </details>
+          </div>
+
+          <!-- Tab: General -->
+          <div id="tab-general" class="tab-panel hidden">
+            <form id="settings-form" class="settings-form">
+              <label class="toggle-row">
+                <div>
+                  <strong>Modo simulador (sin claves API)</strong>
+                  <p class="muted">Permite probar el hilo persistente y simular errores 429 de cuota agotada sin gastar créditos.</p>
+                </div>
+                <input id="setting-demo-mode" type="checkbox" class="switch" />
+              </label>
+
+              <label class="field">
+                <span>Instrucción base del sistema (se envía a todas las IAs)</span>
+                <textarea id="setting-system-prompt" rows="4"></textarea>
+              </label>
+
+              <div class="form-grid">
+                <label class="field">
+                  <span>Temperatura (creatividad: 0 a 2)</span>
+                  <input id="setting-temperature" type="number" min="0" max="2" step="0.1" />
+                </label>
+                <label class="field">
+                  <span>Mensajes del hilo enviados por salto</span>
+                  <input id="setting-max-history" type="number" min="4" max="100" step="2" />
+                </label>
+              </div>
+
+              <button type="submit" class="btn btn-primary">Guardar ajustes</button>
+            </form>
+          </div>
+
+          <!-- Tab: Cloud -->
+          <div id="tab-cloud" class="tab-panel hidden">
+            <div class="cloud-guide">
+              <h3>Tu propia API unificada en la nube</h3>
+              <p class="muted">
+                Además de este chat, NexoIA expone un endpoint compatible con OpenAI. Cualquier app, bot o script puede apuntar a él y saltar automáticamente de IA cuando se agote la cuota.
+              </p>
+
+              <div class="code-card">
+                <div class="code-card-header">
+                  <span>Endpoint unificado</span>
+                  <button type="button" class="link-btn" data-copy-target="cloud-endpoint-code">Copiar</button>
+                </div>
+                <pre id="cloud-endpoint-code"></pre>
+              </div>
+
+              <div class="code-card">
+                <div class="code-card-header">
+                  <span>Variables de entorno recomendadas en la nube</span>
+                  <button type="button" class="link-btn" data-copy-target="cloud-env-code">Copiar</button>
+                </div>
+                <pre id="cloud-env-code">GEMINI_API_KEY=tu_clave_de_google_ai_studio
+GROQ_API_KEY=tu_clave_de_groq
+OPENROUTER_API_KEY=tu_clave_de_openrouter
+APP_ACCESS_KEY=una_clave_secreta_para_proteger_tu_url
+ALLOW_UI_KEYS=false</pre>
+              </div>
+
+              <div class="deploy-options">
+                <div class="deploy-item">
+                  <strong>Render (gratis / 1 clic)</strong>
+                  <p class="muted">El proyecto ya incluye <code>render.yaml</code>. Subilo a GitHub y creá un Blueprint en Render.</p>
+                </div>
+                <div class="deploy-item">
+                  <strong>Railway / Fly.io / Docker</strong>
+                  <p class="muted">Incluye <code>Dockerfile</code>, <code>railway.json</code> y <code>fly.toml</code> listos para producción.</p>
+                </div>
+                <div class="deploy-item">
+                  <strong>Cómo conseguir cuotas gratis</strong>
+                  <p class="muted">
+                    Google AI Studio (Gemini), Groq y OpenRouter (modelos <code>:free</code>) ofrecen claves API gratuitas. Al encadenarlas, multiplicás tu cuota diaria sin interrupciones.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

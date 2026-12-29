@@ -1,0 +1,23 @@
+{
+  "name": "nexo-ia",
+  "version": "1.0.0",
+  "description": "Hub unificado de múltiples IAs en la nube con salto automático por cuota agotada e hilo de conversación persistente.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "ai-router",
+    "llm-failover",
+    "multi-llm",
+    "openai-compatible",
+    "cloud"
+  ],
+  "license": "MIT"
+}
